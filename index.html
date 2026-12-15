@@ -1490,7 +1490,7 @@ function save(key, val, notify) {
 //   - APP_VERSION：利用者に見えるアプリ版（フッター表示・更新案内に使用）。配布のたびに上げる
 // ═══════════════════════════════════════════════
 // v72: 内部の点検項目（セルフテスト）の整理と未使用の関数 computeBMI の削除。動作は変わりません。
-const APP_VERSION = '80'; // ★配布版番号(vNN)。配布のたびに+1するだけ。フッター表示・更新案内・CACHE_VERの元（ビルド時に"v"+これを自動生成）
+const APP_VERSION = '81'; // ★配布版番号(vNN)。配布のたびに+1するだけ。フッター表示・更新案内・CACHE_VERの元（ビルド時に"v"+これを自動生成）
 const DATA_SCHEMA_VERSION = 3; // 保存データの“形”の版
 const LEGACY_SCHEMA_VERSION = 1; // 版マーカー未保存の既存データは“現行(=1)”とみなし、変換せず印だけ付ける
 // migrations[v] は 版v → v+1 への変換（load,saveを受け取りlocalStorageを書き換える）。
@@ -3260,6 +3260,152 @@ function focusIntoView(e) {
   const el = e && e.target;if (!el) return;
   setTimeout(() => {try {el.scrollIntoView({ block: 'center', behavior: 'smooth' });} catch (_) {}}, 320);
 }
+// ═══════════════════════════════════════════════
+// v81: 画面のテンキー（院長 2026-12-15「数字を入れるところはテンキースタイルにして」「カルテ番号入力するところも」）
+//   iPad のキーボードは inputMode を数字にしても全部のキーが出る（数字だけの形にならない）。
+//   そこで数字の欄を押したら、画面の下にアプリのテンキーを出す。欄は readOnly＝iPad のキーボードは出ない。
+//   Mac の本物のキーボードからは今までどおり打てる（keydown を同じ処理に回す）。
+//   ・最初に押した数字は前の値を置き換える（入れ直しが1回で済む）。⌫ は1字消す・クリアは空にする
+//   ・「次へ →」で次の数字の欄へ（3回測る欄を続けて入れる）。最後の欄の次・テンキーの外を押す・「完了」で閉じる
+// ═══════════════════════════════════════════════
+const NP = { cur: null, subs: new Set() };
+function npEmit() {NP.subs.forEach((f) => {try {f();} catch (_) {}});}
+function npOpen(o) {NP.cur = Object.assign({ fresh: true, val: '' }, o);npEmit();}
+function npClose() {if (!NP.cur) return;NP.cur = null;npEmit();}
+function useNumPad() {const [, f] = useState(0);useEffect(() => {const s = () => f((x) => x + 1);NP.subs.add(s);return () => {NP.subs.delete(s);};}, []);return NP.cur;}
+// 1回押したあとの値（純粋関数・自己テストあり）
+//   key: '0'〜'9' / '.' / 'bs'（1字消す）/ 'clr'（空に）。fresh＝開いてからまだ押していない（数字と小数点は前の値を置き換える）
+//   decimal=false（カルテ番号）は小数点を受け付けず、頭の0も残す。max＝数字のけた数の上限
+function npKey(v, fresh, key, decimal, max) {
+  v = String(v == null ? '' : v);
+  if (key === 'clr') return { v: '', fresh: false };
+  if (key === 'bs') return { v: v.slice(0, -1), fresh: false };
+  const base = fresh ? '' : v;
+  const digits = base.replace(/[^0-9]/g, '').length;
+  if (key === '.') {
+    if (!decimal) return { v, fresh };
+    if (base.includes('.')) return { v: base, fresh: false };
+    return { v: (base === '' ? '0' : base) + '.', fresh: false };
+  }
+  if (/^[0-9]$/.test(key)) {
+    if (max && digits >= max) return { v: base, fresh: false };
+    let n = base + key;
+    if (decimal && /^0[0-9]/.test(n)) n = n.slice(1); // 「05」→「5」（測った値に頭の0は無い）
+    return { v: n, fresh: false };
+  }
+  return { v, fresh };
+}
+function npPress(key) {
+  const c = NP.cur;if (!c) return;
+  const r = npKey(c.val, c.fresh, key, c.decimal, c.max);
+  const out = c.decimal ? cleanNum(r.v) : r.v.replace(/[^0-9]/g, '');
+  c.val = out;c.fresh = r.fresh;
+  try {c.set(out);} catch (e) {console.warn(e);}
+  npEmit();
+}
+// 画面に見えている数字の欄（上から順）
+function npFields() {try {return Array.from(document.querySelectorAll('[data-numpad]')).filter((el) => !el.disabled && el.offsetParent !== null);} catch (_) {return [];}}
+function npMove(d) {
+  const c = NP.cur;if (!c) return;
+  const L = npFields();const i = L.indexOf(c.el);const n = i >= 0 ? L[i + d] : null;
+  if (n) {try {n.focus({ preventScroll: true });} catch (_) {n.focus();}if (!NP.cur || NP.cur.el !== n) n.click();} else
+  npClose();
+}
+// 数字の欄（テンキーで入れる）。value/onChange は今までの input と同じ。decimal=false はカルテ番号など
+function NumInput({ value, onChange, decimal = true, max, placeholder, disabled, className, label, unit, testid }) {
+  const ref = useRef(null);
+  const vRef = useRef(value);vRef.current = value;
+  const cbRef = useRef(onChange);cbRef.current = onChange;
+  const cur = useNumPad();
+  const active = !!(cur && ref.current && cur.el === ref.current);
+  const shown = value == null ? '' : String(value);
+  // 開いている間に外から値が変わったら（読み取り・名簿など）、テンキーの値も合わせる
+  useEffect(() => {if (active && NP.cur && NP.cur.val !== shown) {NP.cur.val = shown;NP.cur.fresh = true;npEmit();}}, [shown, active]);
+  const open = () => {
+    if (disabled || !ref.current) return;
+    if (NP.cur && NP.cur.el === ref.current) return;
+    if (document.activeElement !== ref.current) {try {ref.current.focus({ preventScroll: true });} catch (_) {}} // 前の欄の枠を残さない
+    if (NP.cur && NP.cur.el === ref.current) return; // focus で開いた
+    npOpen({ el: ref.current, val: String(vRef.current == null ? '' : vRef.current), set: (v) => cbRef.current(v), decimal, max: max || (decimal ? 6 : 12), label, unit });
+  };
+  const onKey = (e) => {
+    const k = e.key;let key = null;
+    if (/^[0-9０-９]$/.test(k)) key = String.fromCharCode(k.charCodeAt(0) >= 0xFF10 ? k.charCodeAt(0) - 0xFEE0 : k.charCodeAt(0));else
+    if (k === '.' || k === '．') key = '.';else
+    if (k === 'Backspace') key = 'bs';else
+    if (k === 'Delete') key = 'clr';else
+    if (k === 'Enter') {e.preventDefault();open();npMove(1);return;} else
+    if (k === 'Escape') {npClose();return;}
+    if (!key) return;
+    e.preventDefault();open();npPress(key);
+  };
+  return /*#__PURE__*/React.createElement("input", { ref: ref, type: "text", readOnly: true, inputMode: "none", autoComplete: "off", "data-numpad": "1", "data-testid": testid,
+    value: shown, placeholder: placeholder, disabled: disabled,
+    onFocus: open, onClick: open, onKeyDown: onKey,
+    style: active ? { boxShadow: '0 0 0 3px #3b82f6', borderColor: '#3b82f6', caretColor: 'transparent', cursor: 'pointer' } : { caretColor: 'transparent', cursor: 'pointer' },
+    className: className });
+}
+// テンキー本体（App に1つだけ置く）。画面の下に固定し、押した欄がテンキーに隠れるときは上へ寄せる
+function NumPadHost() {
+  const c = useNumPad();
+  const ref = useRef(null);
+  const el = c && c.el;
+  useEffect(() => {
+    if (!c) {document.body.style.paddingBottom = '';return;}
+    const h = ref.current ? ref.current.offsetHeight : 300;
+    document.body.style.paddingBottom = h + 24 + 'px'; // 一番下の欄もテンキーの上まで動かせるように
+    const t = setTimeout(() => {try {
+        if (!el || !el.getBoundingClientRect) return;
+        const r = el.getBoundingClientRect();const lim = window.innerHeight - h - 20;
+        if (r.bottom > lim) window.scrollBy({ top: r.bottom - lim + 12, behavior: 'smooth' });else
+        if (r.top < 8) window.scrollBy({ top: r.top - 80, behavior: 'smooth' });
+      } catch (_) {}}, 30);
+    return () => clearTimeout(t);
+  }, [el]);
+  useEffect(() => () => {document.body.style.paddingBottom = '';}, []);
+  // テンキーと数字の欄の外を押したら閉じる
+  useEffect(() => {
+    if (!c) return;
+    const f = (e) => {const t = e.target;
+      if (ref.current && ref.current.contains(t)) return;
+      if (t && t.closest && (t.closest('[data-numpad]') || t.closest('[data-numpad-open]'))) return;
+      npClose();};
+    document.addEventListener('pointerdown', f, true);
+    return () => document.removeEventListener('pointerdown', f, true);
+  }, [!!c]);
+  // 欄が画面から消えたら（画面を移った・閉じた）閉じる
+  useEffect(() => {if (c && el && !el.isConnected) npClose();});
+  if (!c) return null;
+  const keep = (e) => e.preventDefault(); // 押してもいまの欄から外れない（Mac のキーボードで続けて打てる）
+  const K = ({ k, label, cls, testid }) => /*#__PURE__*/
+  React.createElement("button", { type: "button", onMouseDown: keep, onClick: () => npPress(k), "data-testid": testid || 'np-' + k,
+    style: { touchAction: 'manipulation' },
+    className: `h-14 rounded-xl font-semibold select-none active:scale-95 ${cls || 'text-2xl bg-gray-100 text-gray-900 hover:bg-gray-200 active:bg-gray-300'}` }, label || k);
+  const L = npFields();const idx = L.indexOf(c.el);
+  const hasPrev = idx > 0,hasNext = idx >= 0 && idx < L.length - 1;
+  return (/*#__PURE__*/
+    React.createElement("div", { ref: ref, "data-testid": "numpad", className: "no-print fixed left-0 right-0 bottom-0 z-[65] bg-white border-t border-gray-200 shadow-[0_-4px_16px_rgba(0,0,0,0.12)]", style: { paddingBottom: 'max(8px, env(safe-area-inset-bottom))' } }, /*#__PURE__*/
+    React.createElement("div", { className: "max-w-md mx-auto px-3 pt-2" }, /*#__PURE__*/
+    React.createElement("div", { className: "flex items-center gap-2 mb-2" }, /*#__PURE__*/
+    React.createElement("span", { className: "text-sm text-gray-500 truncate" }, c.label || (c.decimal ? '数値' : '番号'), c.unit ? `（${c.unit}）` : ''), /*#__PURE__*/
+    React.createElement("span", { "data-testid": "np-value", className: `flex-1 text-right text-2xl font-bold font-mono px-2 rounded ${c.fresh && c.val ? 'bg-blue-100 text-blue-800' : 'text-gray-900'}` }, c.val || /*#__PURE__*/React.createElement("span", { className: "text-gray-300" }, "\u2014")), /*#__PURE__*/
+    React.createElement("button", { type: "button", onMouseDown: keep, onClick: npClose, "data-testid": "np-done", className: "px-4 h-10 rounded-xl bg-blue-600 text-white font-semibold", style: { touchAction: 'manipulation' } }, "\u2713 \u5B8C\u4E86")
+    ), /*#__PURE__*/
+    React.createElement("div", { className: "grid grid-cols-4 gap-2 pb-1" }, /*#__PURE__*/
+    React.createElement(K, { k: "7" }), /*#__PURE__*/React.createElement(K, { k: "8" }), /*#__PURE__*/React.createElement(K, { k: "9" }), /*#__PURE__*/React.createElement(K, { k: "bs", label: "\u232B", cls: "text-2xl bg-amber-50 text-amber-800 hover:bg-amber-100" }), /*#__PURE__*/
+    React.createElement(K, { k: "4" }), /*#__PURE__*/React.createElement(K, { k: "5" }), /*#__PURE__*/React.createElement(K, { k: "6" }), /*#__PURE__*/React.createElement(K, { k: "clr", label: "\u30AF\u30EA\u30A2", cls: "text-base bg-amber-50 text-amber-800 hover:bg-amber-100" }), /*#__PURE__*/
+    React.createElement(K, { k: "1" }), /*#__PURE__*/React.createElement(K, { k: "2" }), /*#__PURE__*/React.createElement(K, { k: "3" }), /*#__PURE__*/
+    React.createElement("button", { type: "button", onMouseDown: keep, onClick: () => npMove(-1), disabled: !hasPrev, "data-testid": "np-prev", style: { touchAction: 'manipulation' },
+      className: "h-14 rounded-xl text-base font-semibold bg-blue-50 text-blue-700 disabled:opacity-30" }, "\u2190 \u524D"), /*#__PURE__*/
+    React.createElement(K, { k: "0", cls: `text-2xl bg-gray-100 text-gray-900 hover:bg-gray-200 active:bg-gray-300 ${c.decimal ? '' : 'col-span-2'}` }),
+    c.decimal && /*#__PURE__*/React.createElement(K, { k: ".", label: ".", testid: "np-dot" }), /*#__PURE__*/
+    React.createElement("button", { type: "button", onMouseDown: keep, onClick: () => npMove(1), "data-testid": "np-next", style: { touchAction: 'manipulation' },
+      className: "h-14 col-span-2 rounded-xl text-base font-semibold bg-blue-600 text-white active:bg-blue-800" }, hasNext ? '次へ →' : '✓ 完了')
+    )
+    )
+    ));
+
+}
 //   v69: プルダウン版も measured=false（未検査）の間は空欄にし、suggest（前回値・平均など）を薄く表示＋一覧の先頭に置く。
 //        以前は初期値/前回値が選ばれた状態で表示され、同じ値を選び直しても change が起きず（HTMLの仕様）「測った」ことにできなかった
 function SelectNum({ label, hint, unit, value, onChange, specKey, abnormal, abnormalText, disabled, free, measured, suggest, suggestLabel }) {
@@ -3279,8 +3425,8 @@ function SelectNum({ label, hint, unit, value, onChange, specKey, abnormal, abno
     ), /*#__PURE__*/
     React.createElement("div", { className: "flex items-center gap-2" },
     free ? /*#__PURE__*/
-    React.createElement("input", { type: "text", inputMode: "decimal", value: measured === false ? '' : value || '', placeholder: freePh, disabled: disabled, onFocus: focusIntoView,
-      onChange: (e) => onChange(cleanNum(e.target.value)),
+    React.createElement(NumInput, { value: measured === false ? '' : value || '', placeholder: freePh, disabled: disabled, label: label, unit: unit,
+      onChange: (v) => onChange(cleanNum(v)),
       className: `w-32 border rounded-xl px-3 py-2 bg-white focus:outline-none focus:ring-2 ${abnormal && value !== '' ? 'border-red-300 bg-red-50 focus:ring-red-400' : 'border-gray-200 focus:ring-blue-400'} ${disabled ? 'opacity-60' : ''}` }) : /*#__PURE__*/
 
     React.createElement("select", { value: blankSel ? '' : value || '', onChange: (e) => onChange(e.target.value), disabled: disabled,
@@ -3337,6 +3483,12 @@ function PatientSelect({ onSelect, selected, flowPage }) {
   const nav = useNav();
   const { patients, assessments, deletePatient, addPatient, nextNo } = useS();
   const [q, setQ] = useState('');
+  // v81: 検索欄の横の「🔢 番号」でテンキーを出し、カルテ番号で探す（氏名は今までどおり欄を押して iPad のキーボードで）
+  const searchRef = useRef(null);
+  const npCur = useNumPad();
+  const npSearch = !!(npCur && npCur.el === searchRef.current && searchRef.current);
+  const openSearchPad = () => {if (npSearch) {npClose();return;}try {searchRef.current && searchRef.current.blur();} catch (_) {}
+    npOpen({ el: searchRef.current, val: /^[0-9]*$/.test(q) ? q : '', set: (v) => setQ(v), decimal: false, max: 10, label: 'カルテ番号で探す' });};
   // ── 患者名簿（Mac mini）：検索欄にカルテ番号を入れたら、止まって少しで名簿に聞く。まだ登録していなければ1回のタップで登録して開く
   //    （v76・院長「手順が多すぎる」。フリガナは任意。性別は基準値に要るので、名簿に無ければ「男性で／女性で」を選ぶボタンにする）
   const [nrPaired, setNrPaired] = useState(null);
@@ -3401,8 +3553,13 @@ function PatientSelect({ onSelect, selected, flowPage }) {
     React.createElement("div", { className: "max-w-xl mx-auto px-4 py-6" }, /*#__PURE__*/
     React.createElement("div", { className: "bg-white rounded-2xl shadow-sm p-6" }, /*#__PURE__*/
     React.createElement("h2", { className: "font-semibold text-gray-800 mb-4" }, "\u60A3\u8005\u3092\u9078\u629E\u3057\u3066\u304F\u3060\u3055\u3044"), /*#__PURE__*/
-    React.createElement("input", { type: "search", value: q, onChange: (e) => setQ(e.target.value), placeholder: "\u30AB\u30EB\u30C6\u756A\u53F7\u30FB\u6C0F\u540D\u30FB\u30D5\u30EA\u30AC\u30CA\u3067\u691C\u7D22",
-      className: "w-full border border-gray-200 rounded-xl px-4 py-2.5 text-sm mb-2 focus:outline-none focus:ring-2 focus:ring-blue-400" }),
+    React.createElement("div", { className: "flex gap-2 mb-2" }, /*#__PURE__*/
+    React.createElement("input", { ref: searchRef, type: "search", value: q, onChange: (e) => setQ(e.target.value), placeholder: "\u30AB\u30EB\u30C6\u756A\u53F7\u30FB\u6C0F\u540D\u30FB\u30D5\u30EA\u30AC\u30CA\u3067\u691C\u7D22",
+      style: npSearch ? { boxShadow: '0 0 0 3px #3b82f6', borderColor: '#3b82f6' } : undefined,
+      className: "flex-1 min-w-0 border border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" }), /*#__PURE__*/
+    React.createElement("button", { type: "button", "data-numpad-open": "1", "data-testid": "search-numpad", onMouseDown: (e) => e.preventDefault(), onClick: openSearchPad,
+      className: `flex-shrink-0 px-3 rounded-xl text-sm font-semibold border ${npSearch ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-blue-700 border-blue-300 hover:bg-blue-50'}` }, "\uD83D\uDD22 \u756A\u53F7")
+    ),
     nrPaired && /^[0-9０-９]+$/.test(q.trim()) && !nrHit && !patients.some((p) => normChartNo(p.chartNo) === normChartNo(q)) && /*#__PURE__*/
     React.createElement("p", { className: "text-xs text-gray-400 mb-2" }, "\u540D\u7C3F\uFF08Mac mini\uFF09\u306B\u805E\u3044\u3066\u3044\u307E\u3059\u2026"),
     nrHit && (nrHit.err ? /*#__PURE__*/React.createElement("p", { className: "text-xs text-red-600 mb-2", "data-testid": "nr-quick-msg" }, nrHit.err) :
@@ -4119,6 +4276,9 @@ function Settings() {
     React.createElement(OralShareCard, null), /*#__PURE__*/
 
 
+    React.createElement(MiniPrintCard, null), /*#__PURE__*/
+
+
     React.createElement(RosterNetCard, null), /*#__PURE__*/
 
 
@@ -4360,7 +4520,7 @@ function PatientForm({ patientId, returnTo }) {
 
     React.createElement("div", null, /*#__PURE__*/
     React.createElement("label", { className: "block text-sm font-medium text-gray-700 mb-1" }, "\u30AB\u30EB\u30C6\u756A\u53F7"), /*#__PURE__*/
-    React.createElement("input", { type: "text", value: form.chartNo, onChange: (e) => {set('chartNo', e.target.value);setDictPicked(false);}, placeholder: "\u4F8B\uFF0912345", className: ic, inputMode: "numeric" }),
+    React.createElement(NumInput, { value: form.chartNo, onChange: (v) => {set('chartNo', v);setDictPicked(false);}, placeholder: "\u4F8B\uFF0912345", className: ic, decimal: false, max: 10, label: "\u30AB\u30EB\u30C6\u756A\u53F7", testid: "chartno-input" }),
     useNet && !form.chartNo && /*#__PURE__*/React.createElement("p", { className: "text-xs text-gray-400 mt-1" }, "\uD83D\uDCD6 \u30AB\u30EB\u30C6\u756A\u53F7\u3092\u5165\u308C\u308B\u3068\u3001\u9662\u5185\u306E Mac mini \u306E\u540D\u7C3F\u304B\u3089\u6C0F\u540D\u30FB\u751F\u5E74\u6708\u65E5\u3092\u5F15\u304D\u307E\u3059"),
     !existing && nr.paired === null && window.HataRoster && /*#__PURE__*/React.createElement("p", { className: "text-xs text-gray-400 mt-1" }, "\uD83D\uDCD6 \u8A2D\u5B9A\uFF08\u2699\uFE0F\uFF09\u306E\u300C\u60A3\u8005\u540D\u7C3F\uFF08Mac mini\uFF09\u300D\u3067\u3064\u306A\u3050\u3068\u3001\u30AB\u30EB\u30C6\u756A\u53F7\u3067\u6C0F\u540D\u30FB\u751F\u5E74\u6708\u65E5\u304C\u5165\u308A\u307E\u3059"),
     useNet && !dictPicked && nr.key && (
@@ -5181,9 +5341,9 @@ function MeasInput({ label, unit, mkey, thr, dir = 'lt', m, setM, specKey, disab
     unmeasured && /*#__PURE__*/React.createElement("span", { className: "ml-1.5 text-[10px] font-medium text-gray-500 bg-gray-100 rounded px-1.5 py-0.5" }, "\u672A\u691C\u67FB")), /*#__PURE__*/
     React.createElement("div", { className: "flex items-center gap-1.5" },
     free ? /*#__PURE__*/
-    // 数字キーボードで直接入力（数字・小数点のみ許可。空欄は未検査）
-    React.createElement("input", { type: "text", inputMode: "decimal", value: unmeasured ? '' : val, placeholder: freePh, disabled: disabled, onFocus: focusIntoView,
-      onChange: (e) => {setM(mkey, cleanNum(e.target.value));},
+    // v81: 画面のテンキーで入力（数字・小数点のみ。空欄は未検査）
+    React.createElement(NumInput, { value: unmeasured ? '' : val, placeholder: freePh, disabled: disabled, label: label, unit: unit,
+      onChange: (v) => {setM(mkey, cleanNum(v));},
       className: cls }) : /*#__PURE__*/
 
     // v69: 未検査の間は空欄（同じ値を選び直しても反応しないため、前回値は一覧の先頭と横に薄く出す）
@@ -6309,6 +6469,171 @@ async function makeSheetPdf(sheetEl, paperKey, contentWmm, onProgress) {
   }
 }
 
+// ═══════════════════════════════════════════════
+// v81: Mac mini から印刷（院長 2026-12-15「機能検査アプリも印刷の方法、Mac mini 経由になるようにして」）
+//   歯周検査 v0.27.0 と同じ仕組み。iPad からプリンターへ直接送る印刷（AirPrint）が安定しないので、
+//   できた PDF を院内保管庫（Mac mini :8443）の /v1/print/oral/b5 へ送り、Mac mini が Canon G6030（B5・片面・カセット）へ渡す。
+//   Mac mini の印刷の設定は B5 だけ → B5 のときだけ Mac mini へ。A4 は今までどおりこの端末から。
+//   使えるかは Mac mini に聞いて覚える（localStorage oral_miniprint＝プリンターの名前だけ・患者さんの情報は入れない）。
+//   端末ごとに切れる（oral_miniprint_off）。住所と合言葉は「Mac mini への自動バックアップ」と同じ（vault.cfg）。
+// ═══════════════════════════════════════════════
+const MP = { ready: null, printer: '', why: '', busy: false, reach: null, subs: new Set() };
+let MP_WATCH_MS = 240000;
+try {const c = JSON.parse(localStorage.getItem('oral_miniprint') || 'null');if (c && typeof c === 'object') {MP.ready = c.ready === true;MP.printer = String(c.printer || '');MP.why = String(c.why || '');}} catch (_) {}
+function mpEmit() {MP.subs.forEach((f) => {try {f();} catch (_) {}});}
+function useMpTick() {const [, f] = useState(0);useEffect(() => {const s = () => f((x) => x + 1);MP.subs.add(s);return () => {MP.subs.delete(s);};}, []);}
+function mpOff() {try {return localStorage.getItem('oral_miniprint_off') === '1';} catch (_) {return false;}}
+function mpSetOff(v) {try {if (v) localStorage.setItem('oral_miniprint_off', '1');else localStorage.removeItem('oral_miniprint_off');} catch (_) {}mpEmit();}
+function mpOn() {return MP.ready === true && !mpOff() && !!osCfg();}
+// Mac mini へ聞く。返事の中身を読み終わるまでを ms で打ち切る。返すのは {status, j}
+async function mpCall(path, opt, ms) {
+  const c = osCfg();if (!c) throw new Error('no-config');
+  const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const t = setTimeout(() => {try {ctl && ctl.abort();} catch (_) {}}, ms || 8000);
+  try {
+    const r = await fetch(c.url.replace(/\/+$/, '') + path, Object.assign({ cache: 'no-store', signal: ctl ? ctl.signal : undefined }, opt, { headers: Object.assign({ 'Authorization': 'Bearer ' + c.token }, opt && opt.headers) }));
+    let j = null;try {j = await r.json();} catch (e) {if (e && e.name === 'AbortError') throw e;}
+    return { status: r.status, j: j && typeof j === 'object' ? j : {} };
+  } finally {clearTimeout(t);}
+}
+// 「印刷できますか」と聞く。届かないとき（MP.reach=false）は前に覚えた答えのまま（印刷のときにまた試す）
+async function mpProbe() {
+  if (!osCfg() || MP.busy) return MP.ready;
+  MP.busy = true;mpEmit();
+  try {
+    const { status, j } = await mpCall('/v1/print', { method: 'GET' }, 8000);MP.reach = true;
+    if (status === 200 && j.ok) {MP.ready = j.ready === true;MP.printer = String(j.printer || '').slice(0, 60);MP.why = j.ready ? '' : String(j.why || '').slice(0, 120);} else
+    if (status === 404) {MP.ready = false;MP.why = 'Mac mini の保管庫が前の版です（入れ直すと使えます）';} else
+    if (status === 401) {MP.ready = false;MP.why = String(j.error || '合言葉が違います').slice(0, 120);} else
+    {MP.reach = false;return MP.ready;}
+    try {localStorage.setItem('oral_miniprint', JSON.stringify({ ready: MP.ready, printer: MP.printer, why: MP.why }));} catch (_) {}
+  } catch (_) {MP.reach = false;} finally
+  {MP.busy = false;mpEmit();}
+  return MP.ready;
+}
+// 送り番号：返事が届かなかったとき、Mac mini が同じ印刷だと分かって二重に刷らないための番号（患者さんの情報は入らない）
+function mpRid() {const a = new Uint8Array(12);try {crypto.getRandomValues(a);} catch (_) {for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256);}return Array.from(a).map((x) => (x < 16 ? '0' : '') + x.toString(16)).join('');}
+// できた PDF を Mac mini へ送る。s＝印刷1回分（blob・rid・mp）。paint＝画面の描き直し。受け取ってもらえたら true
+async function mpSend(s, paint) {
+  if (!osCfg()) {s.mp = { st: 'fail', msg: '院内保管庫（Mac mini）の設定がありません。' };paint();return false;}
+  if (!s.rid) s.rid = mpRid(); // 送れなかったあとの送り直しは同じ番号・「もう一度印刷」は新しい番号
+  s.mp = { st: 'sending' };paint();
+  const sent = (j) => ({ st: 'sent', job: String(j.job), printer: String(j.printer || MP.printer || '').slice(0, 60), waited: 0, note: '', t0: Date.now() });
+  let res;
+  try {
+    const { status, j } = await mpCall('/v1/print/oral/b5?rid=' + s.rid, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: s.blob }, 45000);
+    if (status === 200 && j.ok && j.job) res = sent(j);else
+    {res = { st: 'fail', msg: String(j.error || 'Mac mini が受け付けませんでした（' + status + '）').slice(0, 200) };if (status === 404 || status === 503 || status === 401) mpProbe();}
+  } catch (_) {
+    // 返事が届かなかった：Mac mini が受け取っていたかを送り番号で聞く。受け取っていれば、そのまま続ける（刷り直さない）
+    let got = null;
+    try {const q = await mpCall('/v1/print/rid/' + s.rid, { method: 'GET' }, 8000);if (q.status === 200 && q.j.ok && q.j.job) got = q.j;else if (q.status === 404) got = false;} catch (_) {}
+    res = got ? sent(got) : { st: 'fail', msg: got === false ? 'Mac mini へ送る途中で切れました。もう一度送ってください。' : 'Mac mini に届きませんでした。Wi-Fi がつながっているか確かめてください。' };
+  }
+  s.mp = res;paint();
+  if (res.st === 'sent') {mpWatch(s, paint);return true;}
+  return false;
+}
+// 送ったあと、プリンターから出たかを Mac mini に聞く（約4分。覆いを閉じても続ける）。出ないまま3分たつと Mac mini が取り消す
+async function mpWatch(s, paint) {
+  const m = s.mp,t0 = Date.now();const live = () => s.mp === m && m.st === 'sent';
+  const key = () => m.st + '|' + m.note + '|' + (m.waited >= 15);
+  while (Date.now() - t0 < MP_WATCH_MS) {
+    await new Promise((r) => setTimeout(r, Date.now() - t0 < 8000 ? 1500 : 3000));
+    if (!live()) return;const k0 = key();
+    m.waited = Math.max(m.waited, Math.floor((Date.now() - m.t0) / 1000));
+    try {
+      const { status, j } = await mpCall('/v1/print/job/' + encodeURIComponent(m.job), { method: 'GET' }, 8000);
+      if (!live()) return;
+      if (status === 200 && j.ok) {
+        m.note = j.enabled === false ? 'プリンターが止まっています' : String(j.text || '').slice(0, 120);
+        m.waited = Math.max(m.waited, +j.waited || 0);
+        if (j.state === 'done') m.st = 'done';
+        if (j.state === 'cancelled') {m.st = 'cancelled';if (s.onLost) s.onLost();}
+      } else if (status === 404) m.st = 'unknown'; // Mac mini がこの印刷を覚えていない
+    } catch (_) {}
+    if (key() !== k0 || m.st !== 'sent') paint();
+    if (m.st !== 'sent') return;
+  }
+  if (live()) {m.st = 'unknown';paint();}
+}
+async function mpCancel(s, paint) {
+  const m = s && s.mp;if (!m || m.st !== 'sent') return;
+  try {
+    const { status, j } = await mpCall('/v1/print/job/' + encodeURIComponent(m.job), { method: 'DELETE' }, 8000);
+    if (status === 200 && j.ok) {m.st = 'cancelled';m.byMe = true;} else
+    m.note = String(j.error || '取り消せませんでした').slice(0, 120);
+  } catch (_) {m.note = 'Mac mini に届きませんでした';}
+  paint();
+}
+// 設定の画面の札
+function MiniPrintCard() {
+  useMpTick();
+  if (IS_SELFTEST) return null;
+  const cfg = !!osCfg(),off = mpOff();
+  const st = !cfg ? '院内保管庫（Mac mini）の住所と合言葉がまだです（上の「Mac mini への自動バックアップ」で入れます）。' :
+  MP.busy ? 'Mac mini に聞いています…' :
+  off ? 'この iPad では Mac mini から印刷しません（今までどおり、この iPad から印刷します）。' :
+  MP.ready === true ? `✓ Mac mini から印刷できます（プリンター：${MP.printer || '—'}）。B5 の「🖨️ 印刷する」は Mac mini のプリンターから出ます。` :
+  MP.ready === false ? `Mac mini から印刷できません：${MP.why || '理由が分かりません'}` :
+  'まだ確かめていません。';
+  const btn = "px-3 py-2 rounded-xl text-sm font-medium bg-gray-100 hover:bg-gray-200 text-gray-700";
+  return (/*#__PURE__*/
+    React.createElement("div", { className: "bg-white rounded-2xl shadow-sm p-6 space-y-3", "data-testid": "miniprint-card" }, /*#__PURE__*/
+    React.createElement("div", null, /*#__PURE__*/
+    React.createElement("h2", { className: "font-semibold text-gray-800" }, "\uD83D\uDDA8\uFE0F Mac mini \u304B\u3089\u5370\u5237"), /*#__PURE__*/
+    React.createElement("p", { className: "text-xs text-gray-500 mt-1" }, "iPad \u304B\u3089\u30D7\u30EA\u30F3\u30BF\u30FC\u3078\u76F4\u63A5\u9001\u308B\u5370\u5237\u306F\u51FA\u306A\u3044\u65E5\u304C\u3042\u308B\u306E\u3067\u3001\u5370\u5237\u3059\u308B\u7D19\u3092 PDF \u306B\u3057\u3066\u9662\u5185\u306E Mac mini \u3078\u9001\u308A\u3001Mac mini \u306E\u30D7\u30EA\u30F3\u30BF\u30FC\uFF08B5\u30FB\u7247\u9762\uFF09\u304B\u3089\u51FA\u3057\u307E\u3059\u3002A4 \u3092\u9078\u3093\u3060\u3068\u304D\u306F\u3001\u4ECA\u307E\u3067\u3069\u304A\u308A\u3053\u306E iPad \u304B\u3089\u5370\u5237\u3057\u307E\u3059\u3002")
+    ), /*#__PURE__*/
+    React.createElement("p", { className: `text-sm ${MP.ready === true && !off && cfg ? 'text-green-700' : MP.ready === false && !off ? 'text-red-600' : 'text-gray-600'}`, "data-testid": "miniprint-status" }, st), /*#__PURE__*/
+    React.createElement("div", { className: "flex flex-wrap gap-2" },
+    cfg && /*#__PURE__*/React.createElement(TapButton, { onClick: () => mpProbe(), className: btn }, "\u78BA\u304B\u3081\u76F4\u3059"),
+    cfg && (off ? /*#__PURE__*/
+    React.createElement(TapButton, { onClick: () => {mpSetOff(false);mpProbe();}, className: btn }, "\u3053\u306E iPad \u3067\u3082 Mac mini \u304B\u3089\u5370\u5237\u3059\u308B") : /*#__PURE__*/
+    React.createElement(TapButton, { onClick: () => mpSetOff(true), className: btn }, "\u3053\u306E iPad \u3067\u306F\u4F7F\u308F\u306A\u3044"))
+    )
+    ));
+
+}
+
+// Mac mini へ送った印刷の様子（印刷プレビューの覆いの中）
+function MiniPrintCover({ s, paper, again, retry, cancel, share, canShare }) {
+  const m = s.mp;
+  const sub = /*#__PURE__*/React.createElement("p", { className: "text-sm text-gray-500 mb-3" }, m.printer ? m.printer + '・' : '', s.pages, "\u30DA\u30FC\u30B8\u30FB", paper);
+  const fb = /*#__PURE__*/
+  React.createElement("details", { className: "text-left mt-3", "data-testid": "mp-more" }, /*#__PURE__*/
+  React.createElement("summary", { className: "text-sm text-gray-600 cursor-pointer" }, "\u3082\u3046\u4E00\u5EA6\u5370\u5237\u3059\u308B\u30FB\u3053\u306E\u7AEF\u672B\u304B\u3089\u5370\u5237\u3059\u308B"), /*#__PURE__*/
+  React.createElement("div", { className: "mt-2 space-y-2" },
+  (m.st === 'sent' || m.st === 'done' || m.st === 'unknown') && /*#__PURE__*/React.createElement("button", { onClick: again, "data-testid": "mp-again", className: "w-full bg-gray-100 text-gray-800 py-3 rounded-xl font-medium hover:bg-gray-200" }, "\uD83D\uDDA8\uFE0F \u3082\u3046\u4E00\u5EA6 Mac mini \u304B\u3089\u5370\u5237"),
+  canShare && /*#__PURE__*/React.createElement("button", { onClick: share, className: "w-full bg-gray-100 text-gray-800 py-3 rounded-xl font-medium hover:bg-gray-200" }, "\uD83D\uDCE4 \u3053\u306E\u7AEF\u672B\u304B\u3089\u5370\u5237\u30FB\u4FDD\u5B58\u3059\u308B"), /*#__PURE__*/
+  React.createElement("a", { href: s.url, download: s.name, target: "_blank", rel: "noopener", "data-testid": "pdf-open", className: "block w-full text-center bg-gray-100 text-gray-800 py-3 rounded-xl font-medium hover:bg-gray-200" }, "\uD83D\uDCC4 PDF\u3092\u958B\u304F"),
+  s.shareErr && /*#__PURE__*/React.createElement("p", { className: "text-xs text-red-600" }, s.shareErr)
+  )
+  );
+  if (m.st === 'sending') return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", { className: "text-lg font-bold text-gray-900 mb-1" }, "Mac mini \u3078\u9001\u3063\u3066\u3044\u307E\u3059\u2026"), sub);
+  if (m.st === 'sent' || m.st === 'done') {
+    const late = m.st === 'sent' && (m.note || m.waited >= 15);
+    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/
+    React.createElement("p", { className: "text-lg font-bold text-gray-900 mb-1", "data-testid": "mp-head" }, m.st === 'done' ? '✓ プリンターへ送り終わりました' : 'プリンターへ送りました'), sub,
+    late && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/
+    React.createElement("p", { className: "text-sm text-amber-700 text-left mb-2", "data-testid": "mp-note" }, "\u307E\u3060\u51FA\u3066\u3044\u307E\u305B\u3093", m.note ? '（' + m.note + '）' : '', "\u3002\u30D7\u30EA\u30F3\u30BF\u30FC\u306E\u96FB\u6E90\u3068\u7528\u7D19\u3092\u78BA\u304B\u3081\u3066\u304F\u3060\u3055\u3044\u30023\u5206\u305F\u3063\u3066\u3082\u51FA\u306A\u3044\u3068\u304D\u306F\u3001Mac mini \u304C\u53D6\u308A\u6D88\u3057\u307E\u3059\u3002"), /*#__PURE__*/
+    React.createElement("button", { onClick: cancel, "data-testid": "mp-cancel", className: "w-full mb-1 bg-gray-100 text-gray-800 py-2.5 rounded-xl text-sm hover:bg-gray-200" }, "\u3053\u306E\u5370\u5237\u3092\u53D6\u308A\u6D88\u3059")
+    ),
+    fb
+    );
+  }
+  if (m.st === 'unknown') return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/
+  React.createElement("p", { className: "text-lg font-bold text-gray-900 mb-1", "data-testid": "mp-head" }, "\u5370\u5237\u306E\u69D8\u5B50\u304C\u5206\u304B\u308A\u307E\u305B\u3093"), sub, /*#__PURE__*/
+  React.createElement("p", { className: "text-sm text-gray-600 text-left" }, "\u30D7\u30EA\u30F3\u30BF\u30FC\u304B\u3089\u51FA\u3066\u3044\u308B\u304B\u898B\u3066\u304F\u3060\u3055\u3044\u3002\u51FA\u3066\u3044\u306A\u3051\u308C\u3070\u3001\u4E0B\u306E\u300C\u3082\u3046\u4E00\u5EA6 Mac mini \u304B\u3089\u5370\u5237\u300D\u3092\u62BC\u3057\u307E\u3059\u3002"), fb);
+  if (m.st === 'cancelled') return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/
+  React.createElement("p", { className: "text-lg font-bold text-red-700 mb-1", "data-testid": "mp-head" }, m.byMe ? '印刷を取り消しました' : '印刷は出ませんでした'), sub,
+  !m.byMe && /*#__PURE__*/React.createElement("p", { className: "text-sm text-gray-600 text-left mb-2" }, "3\u5206\u305F\u3063\u3066\u3082\u30D7\u30EA\u30F3\u30BF\u30FC\u304B\u3089\u51FA\u306A\u304B\u3063\u305F\u306E\u3067\u3001Mac mini \u304C\u53D6\u308A\u6D88\u3057\u307E\u3057\u305F\u3002\u30D7\u30EA\u30F3\u30BF\u30FC\u306E\u96FB\u6E90\u3068\u7528\u7D19\u3092\u78BA\u304B\u3081\u3066\u304B\u3089\u3001\u3082\u3046\u4E00\u5EA6\u9001\u3063\u3066\u304F\u3060\u3055\u3044\u3002"), /*#__PURE__*/
+  React.createElement("button", { onClick: again, "data-testid": "mp-again", className: "w-full bg-blue-600 text-white py-3 rounded-xl font-bold hover:bg-blue-700" }, "\uD83D\uDDA8\uFE0F \u3082\u3046\u4E00\u5EA6 Mac mini \u304B\u3089\u5370\u5237"), fb);
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/
+  React.createElement("p", { className: "text-lg font-bold text-red-700 mb-1", "data-testid": "mp-head" }, "Mac mini \u304B\u3089\u5370\u5237\u3067\u304D\u307E\u305B\u3093\u3067\u3057\u305F"), sub, /*#__PURE__*/
+  React.createElement("p", { className: "text-sm text-gray-600 mb-3 break-all", "data-testid": "mp-msg" }, m.msg), /*#__PURE__*/
+  React.createElement("button", { onClick: retry, "data-testid": "mp-retry", className: "w-full bg-blue-600 text-white py-3 rounded-xl font-bold hover:bg-blue-700" }, "\uD83D\uDDA8\uFE0F \u3082\u3046\u4E00\u5EA6 Mac mini \u3078\u9001\u308B"), fb);
+}
+
 function PrintPreview({ assessmentId, from }) {
   const nav = useNav();
   const { getAssessment, getPatient, clinic, assessments } = useS();
@@ -6319,6 +6644,14 @@ function PrintPreview({ assessmentId, from }) {
   const sheetRef = useRef(null);
   const [pdf, setPdf] = useState(null); // null / {st:'making',done,all} / {st:'ready',file,url,pages} / {st:'error',msg}
   const [printHint, setPrintHint] = useState(false);
+  // v81: Mac mini から印刷（院長 12/15「A4では印刷しないのですべて Mac mini 経由でOK」＝使えるときは B5 に固定）
+  useMpTick();
+  const [, setMpTick] = useState(0);
+  const mpPaint = useCallback(() => setMpTick((x) => x + 1), []);
+  const pdfRef = useRef(null);pdfRef.current = pdf;
+  const mini = mpOn();
+  useEffect(() => {if (mini && paper !== 'B5') setPaper('B5');}, [mini, paper]);
+  useEffect(() => {mpProbe();}, []);
   const pdfUrl = pdf && pdf.url;
   useEffect(() => () => {if (pdfUrl) URL.revokeObjectURL(pdfUrl);}, [pdfUrl]);
   // 用紙ごとの印刷可能幅（用紙幅 − 左右余白10mm×2）。Safari等@page非対応環境でも実寸を担保
@@ -6352,9 +6685,11 @@ function PrintPreview({ assessmentId, from }) {
     try {window.print();} catch (e) {}
     setTimeout(() => {window.removeEventListener('beforeprint', h);if (!fired) setPrintHint(true);}, 1500);
   };
-  const doPdf = async () => {
-    if (!sheetRef.current || pdf && pdf.st === 'making') return;
+  // toMini=true：できた PDF をそのまま Mac mini へ送る（B5 のときだけ）
+  const doPdf = async (toMini) => {
+    if (!sheetRef.current || pdf && (pdf.st === 'making' || pdf.mp && pdf.mp.st === 'sending')) return;
     setPrintHint(false);
+    const useMini = toMini === true && mpOn() && paper === 'B5';
     setPdf({ st: 'making', done: 0, all: 0 });
     try {
       const r = await makeSheetPdf(sheetRef.current, paper, PAPER[paper].w, (d, n) => setPdf({ st: 'making', done: d, all: n }));
@@ -6362,8 +6697,16 @@ function PrintPreview({ assessmentId, from }) {
       const ymd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
       const name = `口腔機能_${patient.chartNo ? 'No' + String(patient.chartNo).replace(/[\\/:*?"<>|\s]/g, '') + '_' : ''}${ymd}_${DOC_LABEL[docType]}_${paper}.pdf`;
       const blob = new Blob([r.bytes], { type: 'application/pdf' });
-      const file = new File([blob], name, { type: 'application/pdf' });
-      setPdf({ st: 'ready', file, url: URL.createObjectURL(blob), pages: r.pages, name });
+      let file = null;try {file = new File([blob], name, { type: 'application/pdf' });} catch (_) {}
+      const st = { st: 'ready', file, blob, url: URL.createObjectURL(blob), pages: r.pages, name };
+      if (useMini) {
+        // Mac mini が印刷を取り消した（3分たっても出なかった）：覆いを閉じたあとなら、もう一度開いて知らせる
+        st.onLost = () => {if (pdfRef.current === st) return;if (pdfRef.current === null) {try {st.url = URL.createObjectURL(st.blob);} catch (_) {}setPdf(st);}};
+        st.mp = { st: 'sending' };setPdf(st);
+        await mpSend(st, mpPaint);
+        return;
+      }
+      setPdf(st);
     } catch (e) {
       console.error(e);
       setPdf({ st: 'error', msg: e && e.message || String(e) });
@@ -6372,7 +6715,9 @@ function PrintPreview({ assessmentId, from }) {
   const canShareFile = (f) => {try {return !!(navigator.canShare && navigator.share && navigator.canShare({ files: [f] }));} catch (e) {return false;}};
   const sharePdf = async () => {
     try {await navigator.share({ files: [pdf.file] });}
-    catch (e) {if (!(e && e.name === 'AbortError')) setPdf((p) => ({ ...p, shareErr: '共有の画面を開けませんでした。下の「PDFを開く」を使ってください。' }));}
+    catch (e) {if (!(e && e.name === 'AbortError')) {const msg = '共有の画面を開けませんでした。下の「PDFを開く」を使ってください。';
+        if (pdf && pdf.mp) {pdf.shareErr = msg;mpPaint();} // v81: Mac mini の印刷を見張っている間は同じ入れ物のまま（作り直すと見張りが外れる）
+        else setPdf((p) => ({ ...p, shareErr: msg }));}}
   };
 
   // 1枚分の本文（タイトル＋基本情報＋本体＋医院フッター）。管理計画書は2部印刷のため2回描画する
@@ -6441,14 +6786,19 @@ function PrintPreview({ assessmentId, from }) {
     React.createElement("button", { onClick: () => selectDoc('patient'), className: `px-4 py-2 text-sm font-medium ${docType === 'patient' ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}` }, "\uD83D\uDC68\u200D\uD83D\uDC69\u200D\uD83D\uDC67 \u60A3\u8005\u914D\u5E03\u7528"), /*#__PURE__*/
     React.createElement("button", { onClick: () => selectDoc('plan'), className: `px-4 py-2 text-sm font-medium ${docType === 'plan' ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}` }, "\uD83D\uDCCB \u7BA1\u7406\u8A08\u753B\u66F8"), /*#__PURE__*/
     React.createElement("button", { onClick: () => selectDoc('billing'), className: `px-4 py-2 text-sm font-medium ${docType === 'billing' ? 'bg-blue-600 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}` }, "\uD83D\uDCB0 \u7B97\u5B9A\u30E1\u30E2")
-    ), /*#__PURE__*/
-    React.createElement("div", { className: "flex rounded-xl overflow-hidden border border-gray-200", title: "\u7528\u7D19\u30B5\u30A4\u30BA" },
+    ),
+    !mini && /*#__PURE__*/React.createElement("div", { className: "flex rounded-xl overflow-hidden border border-gray-200", title: "\u7528\u7D19\u30B5\u30A4\u30BA" },
     ['B5', 'A4'].map((sz) => /*#__PURE__*/
     React.createElement("button", { key: sz, onClick: () => setPaper(sz), className: `px-3 py-2 text-sm font-medium ${paper === sz ? 'bg-gray-700 text-white' : 'bg-white text-gray-600 hover:bg-gray-50'}` }, sz)
     )
-    ), /*#__PURE__*/
+    ),
+    mini ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/
+    React.createElement("button", { onClick: () => doPdf(true), "data-testid": "mini-print-btn", title: `Mac mini のプリンター（${MP.printer}）から B5 で印刷します`, className: "flex items-center gap-2 bg-blue-600 text-white px-5 py-2.5 rounded-xl font-medium hover:bg-blue-700" }, "\uD83D\uDDA8\uFE0F \u5370\u5237\u3059\u308B"), /*#__PURE__*/
+    React.createElement("button", { onClick: doPrint, "data-testid": "local-print-btn", className: "flex items-center gap-2 bg-gray-100 text-gray-600 px-3 py-2.5 rounded-xl text-sm hover:bg-gray-200" }, "\u3053\u306E\u7AEF\u672B\u304B\u3089\u5370\u5237")
+    ) : /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/
     React.createElement("button", { onClick: doPrint, className: "flex items-center gap-2 bg-blue-600 text-white px-5 py-2.5 rounded-xl font-medium hover:bg-blue-700" }, "\uD83D\uDDA8\uFE0F \u5370\u5237\u3059\u308B"), /*#__PURE__*/
-    React.createElement("button", { onClick: doPdf, "data-testid": "pdf-btn", className: "flex items-center gap-2 bg-white border-2 border-blue-600 text-blue-700 px-4 py-2 rounded-xl font-medium hover:bg-blue-50" }, "\uD83D\uDCC4 PDF\u306B\u3059\u308B"), /*#__PURE__*/
+    React.createElement("button", { onClick: doPdf, "data-testid": "pdf-btn", className: "flex items-center gap-2 bg-white border-2 border-blue-600 text-blue-700 px-4 py-2 rounded-xl font-medium hover:bg-blue-50" }, "\uD83D\uDCC4 PDF\u306B\u3059\u308B")
+    ), /*#__PURE__*/
     React.createElement("button", { onClick: () => nav({ p: 'home' }), className: "flex items-center gap-2 bg-gray-100 text-gray-700 px-4 py-2.5 rounded-xl text-sm hover:bg-gray-200" }, "\uD83C\uDFE0 \u6700\u521D\u306B\u623B\u308B")
     ), /*#__PURE__*/
 
@@ -6469,7 +6819,8 @@ function PrintPreview({ assessmentId, from }) {
     React.createElement("p", { className: "text-lg font-bold text-gray-900 mb-2" }, "PDF\u3092\u4F5C\u3063\u3066\u3044\u307E\u3059\u2026"), /*#__PURE__*/
     React.createElement("p", { className: "text-sm text-gray-500" }, pdf.all ? `${pdf.done} / ${pdf.all} ページ` : '用紙を準備しています')
     ),
-    pdf.st === 'ready' && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/
+    pdf.st === 'ready' && pdf.mp && /*#__PURE__*/React.createElement(MiniPrintCover, { s: pdf, paper: paper, again: () => {pdf.rid = null;mpSend(pdf, mpPaint);}, retry: () => mpSend(pdf, mpPaint), cancel: () => mpCancel(pdf, mpPaint), share: sharePdf, canShare: canShareFile(pdf.file) }),
+    pdf.st === 'ready' && !pdf.mp && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/
     React.createElement("p", { className: "text-lg font-bold text-gray-900 mb-1" }, "PDF\u304C\u3067\u304D\u307E\u3057\u305F"), /*#__PURE__*/
     React.createElement("p", { className: "text-sm text-gray-500 mb-4" }, pdf.pages, "\u30DA\u30FC\u30B8\u30FB", paper),
     canShareFile(pdf.file) && /*#__PURE__*/
@@ -6483,7 +6834,7 @@ function PrintPreview({ assessmentId, from }) {
     React.createElement("p", { className: "text-lg font-bold text-red-700 mb-2" }, "PDF\u3092\u4F5C\u308C\u307E\u305B\u3093\u3067\u3057\u305F"), /*#__PURE__*/
     React.createElement("p", { className: "text-sm text-gray-600 mb-2 break-all" }, pdf.msg)
     ),
-    pdf.st !== 'making' && /*#__PURE__*/React.createElement("button", { onClick: () => setPdf(null), className: "w-full mt-2 text-gray-600 py-2 rounded-xl hover:bg-gray-50" }, "\u9589\u3058\u308B")
+    pdf.st !== 'making' && !(pdf.mp && pdf.mp.st === 'sending') && /*#__PURE__*/React.createElement("button", { onClick: () => setPdf(null), "data-testid": "pdf-close", className: `w-full mt-2 py-2 rounded-xl ${pdf.mp && (pdf.mp.st === 'sent' || pdf.mp.st === 'done') ? 'bg-blue-600 text-white font-bold py-3 hover:bg-blue-700' : 'text-gray-600 hover:bg-gray-50'}` }, "\u9589\u3058\u308B")
     )
     ), /*#__PURE__*/
 
@@ -7024,7 +7375,7 @@ function App() {
   }, []);
 
   // ページ遷移したら必ず先頭から表示
-  useEffect(() => {window.scrollTo(0, 0);}, [page]);
+  useEffect(() => {window.scrollTo(0, 0);npClose();}, [page]); // v81: 画面を移ったらテンキーも閉じる
 
   // 起動時に一度だけ：参照されていない孤児写真をIndexedDBから掃除（取りこぼし回収）
   useEffect(() => {sweepOrphanPhotos();}, []);
@@ -7052,7 +7403,8 @@ function App() {
     React.createElement(NavCtx.Provider, { value: setPage }, /*#__PURE__*/
     React.createElement(ToastCtx.Provider, { value: showToast }, /*#__PURE__*/
     React.createElement("div", { className: "min-h-screen bg-gray-50" },
-    renderPage(),
+    renderPage(), /*#__PURE__*/
+    React.createElement(NumPadHost, null),
     toast && /*#__PURE__*/React.createElement("div", { className: "no-print fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] bg-green-600 text-white px-6 py-3 rounded-2xl shadow-lg text-sm font-semibold pointer-events-none" }, "\u2705 ", toast),
     updWaiting && page.p !== 'home' && /*#__PURE__*/React.createElement("div", { className: "no-print fixed bottom-4 left-4 z-[55] max-w-xs bg-blue-600 text-white px-4 py-2 rounded-xl shadow-lg text-xs" }, "\uD83C\uDD95 \u65B0\u3057\u3044\u7248\u304C\u5C4A\u3044\u3066\u3044\u307E\u3059\u3002\u5165\u529B\u3092\u4FDD\u5B58\u3057\u3066\u30C8\u30C3\u30D7\u753B\u9762\u306B\u623B\u308B\u3068\u5207\u308A\u66FF\u308F\u308A\u307E\u3059")
     )
@@ -7074,6 +7426,8 @@ if (!IS_SELFTEST) {
   catch (e) {console.warn('院内保管庫の初期化に失敗', e);}
   // v79: Mac mini で記録を共有（院長が設定で始めた iPad だけ）。移行が済んだ実データだけを合わせる
   try {if (load('dataSchemaVersion', null) === DATA_SCHEMA_VERSION) osStart();} catch (e) {console.warn('共有の開始に失敗', e);}
+  // v81: Mac mini から印刷できるかを聞いておく（開いたとき・画面に戻ったとき）
+  try {mpProbe();document.addEventListener('visibilitychange', () => {if (document.visibilityState === 'visible') mpProbe();});} catch (_) {}
   // 保存データをiOS等のストレージ自動消去から守るため「永続化」を要求（対応ブラウザのみ・失敗は無視）
   (async () => {try {if (navigator.storage && navigator.storage.persist) {const ok = navigator.storage.persisted ? await navigator.storage.persisted() : false;if (!ok) await navigator.storage.persist();}} catch (e) {}})();
 }
@@ -7504,6 +7858,23 @@ function runSelfTests() {
     tOk('v80: PDF 絵は上の余白8mmから（下から 728.50-22.68-283.46=422.36pt）', txt.includes('q 442.20 0 0 283.46 36.85 422.36 cm /Im0 Do Q'));
   }
   tOk('v80: PDFを作る部品（html2canvas）が入っている', typeof window.html2canvas === 'function');
+  // v81: 画面のテンキー
+  t('v81: テンキー 最初の数字は前の値を置き換える', npKey('35.5', true, '2', true, 6), { v: '2', fresh: false });
+  t('v81: テンキー 続けて押すと後ろに足す', npKey('2', false, '8', true, 6), { v: '28', fresh: false });
+  t('v81: テンキー 小数点は1つだけ', [npKey('2.5', false, '.', true, 6).v, npKey('', false, '.', true, 6).v, npKey('30', true, '.', true, 6).v], ['2.5', '0.', '0.']);
+  t('v81: テンキー 測った値の頭の0は取る（05→5・0.5はそのまま）', [npKey('0', false, '5', true, 6).v, npKey('0.', false, '5', true, 6).v], ['5', '0.5']);
+  t('v81: テンキー ⌫ は1字・クリアは空', [npKey('28.5', false, 'bs', true, 6).v, npKey('28.5', true, 'bs', true, 6).v, npKey('28.5', false, 'clr', true, 6).v], ['28.', '28.', '']);
+  t('v81: テンキー カルテ番号は小数点なし・頭の0は残す・けた数の上限', [npKey('12', false, '.', false, 10).v, npKey('00', false, '5', false, 10).v, npKey('1234567890', false, '1', false, 10).v], ['12', '005', '1234567890']);
+  {const keep = NP.cur;let got = null;
+    NP.cur = { fresh: true, val: '40', decimal: true, max: 6, set: (v) => {got = v;} };
+    npPress('3');npPress('.');npPress('.');npPress('5');
+    t('v81: テンキー 押した順に欄へ入る（3.5）', [got, NP.cur.val], ['3.5', '3.5']);
+    NP.cur = keep;}
+  tOk('v81: 直し漏れ検査：測った値の欄に iPad のキーボード（inputMode decimal）が残っていない・テンキーの欄は3か所以上', APP_SRC.length > 0 && !/inputMode\s*[=:]\s*["']decimal/.test(APP_SRC) && (APP_SRC.match(/<NumInput\s|createElement\(NumInput,/g) || []).length >= 3);
+  // v81: Mac mini から印刷
+  tOk('v81: Mac mini の印刷は口腔（oral）の B5 へ送る', APP_SRC.includes("'/v1/print/oral/b5?rid='"));
+  {const k = MP.ready;MP.ready = false;const r1 = mpOn();MP.ready = k;t('v81: Mac mini が印刷できないときは使わない', r1, false);}
+  tOk('v81: 送り番号は24けたの16進', /^[0-9a-f]{24}$/.test(mpRid()) && mpRid() !== mpRid());
   return R;
 }
 function renderSelfTests() {
