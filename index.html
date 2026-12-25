@@ -1490,7 +1490,7 @@ function save(key, val, notify) {
 //   - APP_VERSION：利用者に見えるアプリ版（フッター表示・更新案内に使用）。配布のたびに上げる
 // ═══════════════════════════════════════════════
 // v72: 内部の点検項目（セルフテスト）の整理と未使用の関数 computeBMI の削除。動作は変わりません。
-const APP_VERSION = '81'; // ★配布版番号(vNN)。配布のたびに+1するだけ。フッター表示・更新案内・CACHE_VERの元（ビルド時に"v"+これを自動生成）
+const APP_VERSION = '83'; // ★配布版番号(vNN)。配布のたびに+1するだけ。フッター表示・更新案内・CACHE_VERの元（ビルド時に"v"+これを自動生成）
 const DATA_SCHEMA_VERSION = 3; // 保存データの“形”の版
 const LEGACY_SCHEMA_VERSION = 1; // 版マーカー未保存の既存データは“現行(=1)”とみなし、変換せず印だけ付ける
 // migrations[v] は 版v → v+1 への変換（load,saveを受け取りlocalStorageを書き換える）。
@@ -3483,12 +3483,14 @@ function PatientSelect({ onSelect, selected, flowPage }) {
   const nav = useNav();
   const { patients, assessments, deletePatient, addPatient, nextNo } = useS();
   const [q, setQ] = useState('');
-  // v81: 検索欄の横の「🔢 番号」でテンキーを出し、カルテ番号で探す（氏名は今までどおり欄を押して iPad のキーボードで）
-  const searchRef = useRef(null);
-  const npCur = useNumPad();
-  const npSearch = !!(npCur && npCur.el === searchRef.current && searchRef.current);
-  const openSearchPad = () => {if (npSearch) {npClose();return;}try {searchRef.current && searchRef.current.blur();} catch (_) {}
-    npOpen({ el: searchRef.current, val: /^[0-9]*$/.test(q) ? q : '', set: (v) => setQ(v), decimal: false, max: 10, label: 'カルテ番号で探す' });};
+  // v83: 検索はカルテ番号（画面のテンキー）から始める（院長 2026-12-25「機能検査で患者検索する時も、テンキーの数字入力がデフォになるように」＝歯周検査と同じ）。
+  //   開いたらテンキーが出ている。氏名・フリガナは「氏名で検索」で iPad のキーボードに切り替え
+  const [byName, setByName] = useState(false);
+  const searchBox = useRef(null);
+  const focusSearch = () => {try {const el = searchBox.current && searchBox.current.querySelector('input');if (el) el.focus({ preventScroll: true });} catch (_) {}};
+  useEffect(() => {const t = setTimeout(focusSearch, 0);return () => clearTimeout(t);}, []); // 画面を移ったときの npClose() のあとに開く
+  const switchSearch = () => {npClose();flushSearch(!byName);};
+  const flushSearch = (next) => {setQ('');ReactDOM.flushSync(() => setByName(next));focusSearch();}; // 押した流れの中でカーソルを入れる（iPad はあとからだとキーボードが出ない）
   // ── 患者名簿（Mac mini）：検索欄にカルテ番号を入れたら、止まって少しで名簿に聞く。まだ登録していなければ1回のタップで登録して開く
   //    （v76・院長「手順が多すぎる」。フリガナは任意。性別は基準値に要るので、名簿に無ければ「男性で／女性で」を選ぶボタンにする）
   const [nrPaired, setNrPaired] = useState(null);
@@ -3554,11 +3556,15 @@ function PatientSelect({ onSelect, selected, flowPage }) {
     React.createElement("div", { className: "bg-white rounded-2xl shadow-sm p-6" }, /*#__PURE__*/
     React.createElement("h2", { className: "font-semibold text-gray-800 mb-4" }, "\u60A3\u8005\u3092\u9078\u629E\u3057\u3066\u304F\u3060\u3055\u3044"), /*#__PURE__*/
     React.createElement("div", { className: "flex gap-2 mb-2" }, /*#__PURE__*/
-    React.createElement("input", { ref: searchRef, type: "search", value: q, onChange: (e) => setQ(e.target.value), placeholder: "\u30AB\u30EB\u30C6\u756A\u53F7\u30FB\u6C0F\u540D\u30FB\u30D5\u30EA\u30AC\u30CA\u3067\u691C\u7D22",
-      style: npSearch ? { boxShadow: '0 0 0 3px #3b82f6', borderColor: '#3b82f6' } : undefined,
-      className: "flex-1 min-w-0 border border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" }), /*#__PURE__*/
-    React.createElement("button", { type: "button", "data-numpad-open": "1", "data-testid": "search-numpad", onMouseDown: (e) => e.preventDefault(), onClick: openSearchPad,
-      className: `flex-shrink-0 px-3 rounded-xl text-sm font-semibold border ${npSearch ? 'bg-blue-600 text-white border-blue-600' : 'bg-white text-blue-700 border-blue-300 hover:bg-blue-50'}` }, "\uD83D\uDD22 \u756A\u53F7")
+    React.createElement("div", { ref: searchBox, className: "flex-1 min-w-0" },
+    byName ? /*#__PURE__*/
+    React.createElement("input", { key: "name", type: "search", lang: "ja", value: q, onChange: (e) => setQ(e.target.value), placeholder: "\u6C0F\u540D\u30FB\u30D5\u30EA\u30AC\u30CA\u3067\u691C\u7D22", "data-testid": "search-name",
+      className: "w-full border border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-400" }) : /*#__PURE__*/
+    React.createElement(NumInput, { key: "no", value: q, onChange: setQ, decimal: false, max: 10, placeholder: "\u30AB\u30EB\u30C6\u756A\u53F7\u3067\u691C\u7D22", label: "\u30AB\u30EB\u30C6\u756A\u53F7\u3067\u63A2\u3059", testid: "search-no",
+      className: "w-full border border-gray-200 rounded-xl px-4 py-2.5 text-sm focus:outline-none" })
+    ), /*#__PURE__*/
+    React.createElement("button", { type: "button", "data-testid": "search-mode", onMouseDown: (e) => e.preventDefault(), onClick: switchSearch,
+      className: "flex-shrink-0 px-3 rounded-xl text-sm font-semibold border bg-white text-blue-700 border-blue-300 hover:bg-blue-50" }, byName ? '番号で検索' : '氏名で検索')
     ),
     nrPaired && /^[0-9０-９]+$/.test(q.trim()) && !nrHit && !patients.some((p) => normChartNo(p.chartNo) === normChartNo(q)) && /*#__PURE__*/
     React.createElement("p", { className: "text-xs text-gray-400 mb-2" }, "\u540D\u7C3F\uFF08Mac mini\uFF09\u306B\u805E\u3044\u3066\u3044\u307E\u3059\u2026"),
