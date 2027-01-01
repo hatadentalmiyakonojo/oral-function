@@ -1490,7 +1490,7 @@ function save(key, val, notify) {
 //   - APP_VERSION：利用者に見えるアプリ版（フッター表示・更新案内に使用）。配布のたびに上げる
 // ═══════════════════════════════════════════════
 // v72: 内部の点検項目（セルフテスト）の整理と未使用の関数 computeBMI の削除。動作は変わりません。
-const APP_VERSION = '83'; // ★配布版番号(vNN)。配布のたびに+1するだけ。フッター表示・更新案内・CACHE_VERの元（ビルド時に"v"+これを自動生成）
+const APP_VERSION = '84'; // ★配布版番号(vNN)。配布のたびに+1するだけ。フッター表示・更新案内・CACHE_VERの元（ビルド時に"v"+これを自動生成）
 const DATA_SCHEMA_VERSION = 3; // 保存データの“形”の版
 const LEGACY_SCHEMA_VERSION = 1; // 版マーカー未保存の既存データは“現行(=1)”とみなし、変換せず印だけ付ける
 // migrations[v] は 版v → v+1 への変換（load,saveを受け取りlocalStorageを書き換える）。
@@ -2734,17 +2734,18 @@ const TRAIN_STOP_KIDS = '痛みが出たり、口が開きにくくなったり�
 const REST_POSTURE = ['唇は軽く閉じる', '舌は上あごにそっとつけ、舌先はスポットへ', '上下の歯は少し離す', '鼻で息をする'];
 // L項目のチェアサイドでの呼び名（teika.html の練習の表の左の札と同じ）。練習カードの「〇〇のための練習」に使う
 const L_CHAIR = { 'L-1': 'お口の汚れ', 'L-2': 'お口の乾き', 'L-3': 'かむ力', 'L-4': '舌と唇の動き', 'L-5': '舌の力', 'L-6': 'かんで混ぜる力', 'L-7': '飲みこむ力' };
+// v84: ガムの注意が1行増えた分、余白を詰めて裏面（フッター込み）を B5 の1枚に収める（7つ出る L-2・L-3・L-4 がいちばん長い）
 // 練習カード（画面・印刷で共用）。badge＝大人は A〜H、子どもは練習の番号（MFT と同じ）。forLabels＝その人のどの結果のための練習か
 function TrainCardPrint({ t }) {
   const badge = t.letter || (t.no ? String(t.no) : '');
   const points = [].concat(t.point || []),notes = [].concat(t.note || []);
   return (/*#__PURE__*/
-    React.createElement("div", { className: "avoid-break", style: { border: '1px solid #bfdbfe', borderRadius: '9px', overflow: 'hidden', marginBottom: '6px', breakInside: 'avoid' } }, /*#__PURE__*/
-    React.createElement("div", { style: { background: '#2563eb', color: '#fff', padding: '4px 9px', display: 'flex', alignItems: 'center', gap: '6px' } },
+    React.createElement("div", { className: "avoid-break", style: { border: '1px solid #bfdbfe', borderRadius: '9px', overflow: 'hidden', marginBottom: '4px', breakInside: 'avoid' } }, /*#__PURE__*/
+    React.createElement("div", { style: { background: '#2563eb', color: '#fff', padding: '3px 9px', display: 'flex', alignItems: 'center', gap: '6px' } },
     badge && /*#__PURE__*/React.createElement("span", { style: { width: '17px', height: '17px', borderRadius: '50%', background: '#fff', color: '#2563eb', fontSize: '11px', fontWeight: '700', textAlign: 'center', lineHeight: '17px', flexShrink: 0 } }, badge), /*#__PURE__*/
     React.createElement("span", { style: { fontSize: '12px', fontWeight: '700' } }, t.icon, " ", t.name)
     ), /*#__PURE__*/
-    React.createElement("div", { style: { padding: '5px 9px', background: '#eff6ff' } },
+    React.createElement("div", { style: { padding: '3px 9px', background: '#eff6ff' } },
     t.forLabels && t.forLabels.length > 0 && /*#__PURE__*/React.createElement("p", { style: { fontSize: '9.5px', color: '#1e3a8a', fontWeight: '700', marginBottom: '2px' } }, t.forLabels.map((x) => `「${x}」`).join(''), "\u306E\u305F\u3081\u306E\u7DF4\u7FD2"), /*#__PURE__*/
     React.createElement("ol", { style: { fontSize: '10.5px', color: '#1f2937', margin: 0, paddingLeft: '15px', listStyle: 'decimal' } },
     t.steps.map((s, i) => /*#__PURE__*/React.createElement("li", { key: i, style: { marginBottom: '1px', lineHeight: '1.35' } }, s))
@@ -2797,9 +2798,9 @@ const ADULT_TRAININGS = {
   G: { letter: 'G', icon: '🍬', name: 'ガムでかむ練習', // 1つ目の手順だけ大人向け（かみにくい側を長めに＝監修文書どおり）。2・3つ目は mft.html と同じ
     steps: ['ガムを右と左の奥歯でかむ。かみにくい側を少し長めにかむ。', 'やわらかくなったら舌で丸め、上の前歯のうしろに押しつけて、上あごに広げる。', 'その舌の位置のまま、つばを3回飲みこむ。'],
     point: ['かみ終わったガムは飲みこまず、紙に包んで捨てる'],
-    note: ['入れ歯の方や、ぐらぐらする歯・取れやすいつめ物がある方は、始める前にご相談ください。'] },
+    note: ['スケルトン装置・矯正装置が入っている間は、ガムの練習はしない', '入れ歯の方や、ぐらぐらする歯・取れやすいつめ物がある方は、始める前にご相談ください。'] },
   H: { letter: 'H', icon: '🤲', name: '唾液腺マッサージ',
-    steps: ['耳下腺：耳の前・上の奥歯付近に指をそろえ、後ろから前へ円を描く。10回', '顎下腺：あごの骨の内側を、耳の下からあご先へ親指で順に押す。約5か所、各5回', 'あごの真下を、両手の親指で軽く押し上げる（10回）。'],
+    steps: ['耳下腺：耳の前・上の奥歯付近に指をそろえ、後ろから前へ円を描く。10回', '顎下腺：あごの骨の内側を、耳の下からあご先へ親指で順に押す。約5か所、各5回', '舌下腺：あごの真下を、両手の親指で軽く押し上げる（10回）。'],
     point: ['食事の前に、痛くない強さで', '腫れや痛みがある所は押さない'],
     note: ['お口の乾きは、飲んでいる薬で起こることもある', 'お薬手帳をお見せください'] }
 };
@@ -2820,7 +2821,7 @@ const KIDS_TRAININGS = {
   gum: { key: 'gum', no: 5, icon: '🍬', name: 'ガムでかむ練習',
     steps: ['ガムを右と左の奥歯で、同じくらいかむ。', 'やわらかくなったら舌で丸め、上の前歯のうしろに押しつけて、上あごに広げる。', 'その舌の位置のまま、つばを3回飲みこむ。'],
     point: ['子どもは小学生から。食後に1回5分、1日2回', 'かみ終わったガムは飲みこまず、紙に包んで捨てる'], // 小学生から＝院長 11/7
-    note: ['入れ歯の方や、ぐらぐらする歯・取れやすいつめ物がある方は、始める前にご相談ください。'] },
+    note: ['スケルトン装置・矯正装置が入っている間は、ガムの練習はしない', '入れ歯の方や、ぐらぐらする歯・取れやすいつめ物がある方は、始める前にご相談ください。'] },
   posture: { key: 'posture', no: null, icon: '🪑', name: '食べるときの姿勢',
     steps: ['足の裏を、床か足置きの台につける。', '背すじをのばす。', 'お茶や水で流しこまず、飲むのは食後にする。'],
     point: ['体が安定すると、かむ力が伝わりやすい', 'こぼす・むせるも減りやすい'], note: [] },
@@ -6932,7 +6933,7 @@ function PrintPediatric({ a, ageYears, birth, gender, patientName, prev }) {
 
     (trainings.length > 0 || preFeeding) && /*#__PURE__*/
     React.createElement("div", { className: "pb-next" }, /*#__PURE__*/
-    React.createElement("div", { style: { textAlign: 'center', margin: '4px 0 10px' } }, /*#__PURE__*/
+    React.createElement("div", { style: { textAlign: 'center', margin: '2px 0 7px' } }, /*#__PURE__*/
     React.createElement("h1", { style: { fontSize: '16px', fontWeight: '700', color: '#1e40af' } }, patientName, " \u3055\u3093\u306E ", preFeeding ? 'おうちでの食べ方' : 'おうちトレーニング'),
     !preFeeding && /*#__PURE__*/React.createElement("p", { style: { fontSize: '10px', color: '#888', marginTop: '2px' } }, "\u7DF4\u7FD2\u306E\u756A\u53F7\u306F\u3001\u533B\u9662\u3067\u304A\u898B\u305B\u3057\u305F\u8AAC\u660E\u306E\u753B\u9762\u3068\u540C\u3058\u3067\u3059\u3002"), /*#__PURE__*/
     React.createElement("div", { style: { height: '2px', background: '#1d4ed8', margin: '6px 64px 0' } })
@@ -7036,7 +7037,7 @@ function PrintAdult({ a, patientName, prev }) {
 
     trainings.length > 0 && /*#__PURE__*/
     React.createElement("div", { className: "pb-next" }, /*#__PURE__*/
-    React.createElement("div", { style: { textAlign: 'center', margin: '4px 0 10px' } }, /*#__PURE__*/
+    React.createElement("div", { style: { textAlign: 'center', margin: '2px 0 7px' } }, /*#__PURE__*/
     React.createElement("h1", { style: { fontSize: '16px', fontWeight: '700', color: '#1e40af' } }, patientName, " \u3055\u3093\u306E \u304A\u53E3\u306E\u6A5F\u80FD\u30C8\u30EC\u30FC\u30CB\u30F3\u30B0"), /*#__PURE__*/
     React.createElement("p", { style: { fontSize: '10px', color: '#888', marginTop: '2px' } }, "\u8A18\u53F7\uFF08A\u301CH\uFF09\u306F\u3001\u533B\u9662\u3067\u304A\u898B\u305B\u3057\u305F\u8AAC\u660E\u306E\u753B\u9762\u3068\u540C\u3058\u3067\u3059\u3002"), /*#__PURE__*/
     React.createElement("div", { style: { height: '2px', background: '#1d4ed8', margin: '6px 64px 0' } })
